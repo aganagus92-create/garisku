@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GarisKu, editor vektor</title>
+<style>
+:root{--bar:#e7ebe9;--desk:#aeb9b6;--ink:#17302c;--accent:#c2185b}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{display:flex;flex-direction:column;font:14px system-ui,sans-serif;background:var(--desk);color:var(--ink)}
+header{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px;background:var(--bar)}
+button,input{font:inherit;color:inherit}
+button{border:1px solid #8fa09c;background:#fff;padding:5px 10px;border-radius:4px;cursor:pointer}
+button[aria-pressed=true]{background:var(--ink);color:#fff}
+input[type=number]{width:56px}
+main{flex:1;overflow:auto;padding:16px}
+svg#art{display:block;margin:auto;width:100%;max-width:900px;background:#fff;touch-action:none}
+</style>
+</head>
+<body>
+<header>
+  <button data-t="pilih" aria-pressed="true">Pilih</button>
+  <button data-t="rect">Kotak</button>
+  <button data-t="ellipse">Elips</button>
+  <button data-t="line">Garis</button>
+  <button data-t="path">Pensil</button>
+  <button data-t="text">Teks</button>
+  <input id="txt" value="Teks saya" aria-label="Isi teks">
+  <label>Isi <input type="color" id="fill" value="#f2b134"></label>
+  <label>Garis <input type="color" id="stroke" value="#17302c"></label>
+  <label>Tebal <input type="number" id="sw" value="3" min="0" max="50"></label>
+  <button id="up">Ke depan</button><button id="down">Ke belakang</button>
+  <button id="dup">Duplikat</button><button id="del">Hapus</button>
+  <button id="undo">Undo</button><button id="redo">Redo</button>
+  <button id="svgx">Ekspor SVG</button><button id="pngx">Ekspor PNG</button>
+</header>
+<main><svg id="art" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 600"></svg></main>
+<script>
+const $=id=>document.getElementById(id), art=$('art'), NS=art.namespaceURI;
+let tool='pilih', sel=null, drag=null, past=[], future=[];
+
+const point=e=>new DOMPoint(e.clientX,e.clientY).matrixTransform(art.getScreenCTM().inverse());
+const set=(el,a)=>{for(const k in a)el.setAttribute(k,a[k])};
+const clean=()=>{const c=art.cloneNode(true);c.querySelectorAll('[data-ui]').forEach(n=>n.remove());return c};
+const save=s=>{past.push(s);future=[]};
+
+function outline(){
+  art.querySelectorAll('[data-ui]').forEach(n=>n.remove());
+  if(!sel)return;
+  const b=sel.getBBox(), m=sel.transform.baseVal.consolidate()?.matrix||new DOMMatrix();
+  const x=b.x*m.a+m.e, y=b.y*m.d+m.f, w=b.width*m.a, h=b.height*m.d;
+  const box=document.createElementNS(NS,'rect'), grip=document.createElementNS(NS,'rect');
+  set(box,{x,y,width:w,height:h,fill:'none',stroke:'#c2185b','stroke-dasharray':'6 4','data-ui':1,'pointer-events':'none'});
+  set(grip,{x:x+w-7,y:y+h-7,width:14,height:14,fill:'#c2185b','data-ui':'grip'});
+  art.append(box,grip);
+}
+
+art.onpointerdown=e=>{
+  const p=point(e), before=clean().innerHTML;
+  art.setPointerCapture(e.pointerId);
+  if(tool==='pilih'){
+    const grip=e.target.dataset.ui==='grip';
+    if(!grip)sel=e.target===art?null:e.target;
+    if(sel){
+      const m=sel.transform.baseVal.consolidate()?.matrix||new DOMMatrix();
+      drag={p,before,grip,m:{a:m.a,d:m.d,e:m.e,f:m.f},b:sel.getBBox()};
+    }
+    return outline();
+  }
+  const el=document.createElementNS(NS,tool);
+  set(el,{fill:tool==='line'||tool==='path'?'none':$('fill').value,stroke:$('stroke').value,'stroke-width':$('sw').value});
+  if(tool==='path')set(el,{d:`M${p.x} ${p.y}`,'stroke-linecap':'round','stroke-linejoin':'round'});
+  if(tool==='line')set(el,{x1:p.x,y1:p.y,x2:p.x,y2:p.y});
+  if(tool==='text'){
+    set(el,{x:p.x,y:p.y,'font-size':36,'font-family':'sans-serif',stroke:'none'});
+    el.textContent=$('txt').value;
+  }
+  art.append(el);sel=el;
+  drag={p,before,make:tool};
+};
+
+art.onpointermove=e=>{
+  if(!drag||!sel)return;
+  const p=point(e), s=drag.p, dx=p.x-s.x, dy=p.y-s.y, k=drag.make;
+  if(k==='rect')set(sel,{x:Math.min(s.x,p.x),y:Math.min(s.y,p.y),width:Math.abs(dx),height:Math.abs(dy)});
+  else if(k==='ellipse')set(sel,{cx:s.x+dx/2,cy:s.y+dy/2,rx:Math.abs(dx/2),ry:Math.abs(dy/2)});
+  else if(k==='line')set(sel,{x2:p.x,y2:p.y});
+  else if(k==='path')sel.setAttribute('d',sel.getAttribute('d')+` L${p.x} ${p.y}`);
+  else if(!k){
+    let {a,d,e:tx,f:ty}=drag.m;
+    if(drag.grip){
+      const b=drag.b, left=b.x*a+tx, top=b.y*d+ty;
+      if(b.width)a=Math.max(.05,a+dx/b.width);
+      if(b.height)d=Math.max(.05,d+dy/b.height);
+      tx=left-b.x*a;ty=top-b.y*d;
+    }else{tx+=dx;ty+=dy}
+    sel.setAttribute('transform',`matrix(${a} 0 0 ${d} ${tx} ${ty})`);
+  }
+  outline();
+};
+
+art.onpointerup=art.onpointercancel=()=>{
+  if(!drag)return;
+  if(drag.make&&drag.make!=='text'){
+    const b=sel.getBBox();
+    if(b.width<2&&b.height<2){sel.remove();sel=null}
+  }
+  if(clean().innerHTML!==drag.before)save(drag.before);
+  drag=null;outline();
+};
+
+document.querySelectorAll('[data-t]').forEach(b=>b.onclick=()=>{
+  tool=b.dataset.t;
+  document.querySelectorAll('[data-t]').forEach(x=>x.setAttribute('aria-pressed',x===b));
+});
+
+function act(fn){
+  if(!sel)return;
+  const before=clean().innerHTML;fn();outline();
+  if(clean().innerHTML!==before)save(before);
+}
+$('del').onclick=()=>act(()=>{sel.remove();sel=null});
+$('up').onclick=()=>act(()=>art.append(sel));
+$('down').onclick=()=>act(()=>art.prepend(sel));
+$('dup').onclick=()=>act(()=>{
+  const c=sel.cloneNode(true), m=sel.transform.baseVal.consolidate()?.matrix||new DOMMatrix();
+  c.setAttribute('transform',`matrix(${m.a} 0 0 ${m.d} ${m.e+20} ${m.f+20})`);
+  art.append(c);sel=c;
+});
+$('fill').onchange=e=>act(()=>{if(!['line','path'].includes(sel.tagName))sel.setAttribute('fill',e.target.value)});
+$('stroke').onchange=e=>act(()=>sel.setAttribute(sel.tagName==='text'?'fill':'stroke',e.target.value));
+$('sw').onchange=e=>act(()=>sel.setAttribute('stroke-width',e.target.value));
+
+function travel(from,to){
+  if(!from.length)return;
+  to.push(clean().innerHTML);art.innerHTML=from.pop();sel=null;
+}
+$('undo').onclick=()=>travel(past,future);
+$('redo').onclick=()=>travel(future,past);
+
+onkeydown=e=>{
+  if(e.target.tagName==='INPUT')return;
+  if(e.key==='Delete'||e.key==='Backspace')$('del').click();
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z')$(e.shiftKey?'redo':'undo').click();
+};
+
+function download(url,name){const a=document.createElement('a');a.href=url;a.download=name;a.click()}
+const source=()=>{const c=clean();set(c,{width:900,height:600});return new XMLSerializer().serializeToString(c)};
+const dataUrl=()=>'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(source());
+$('svgx').onclick=()=>download(dataUrl(),'desain.svg');
+$('pngx').onclick=()=>{
+  const img=new Image();
+  img.onload=()=>{
+    const c=document.createElement('canvas');c.width=1800;c.height=1200;
+    c.getContext('2d').drawImage(img,0,0,1800,1200);
+    download(c.toDataURL('image/png'),'desain.png');
+  };
+  img.src=dataUrl();
+};
+</script>
+</body>
+</html>
